@@ -49,7 +49,7 @@ macro_rules! user {
             .0
             .lock()
             .unwrap()
-            .take()
+            .clone()
             .unwrap()
     }};
 }
@@ -58,13 +58,13 @@ pub(crate) use user;
 #[derive(Default)]
 pub struct QueryRoot;
 
-#[derive(SimpleObject, Copy, Clone)]
+#[derive(SimpleObject, Clone)]
 pub struct ApiInfo {
     pub major: u16,
     pub minor: u16,
     pub bugfix: u16,
-    pub rte: &'static str,
-    pub vc: &'static str,
+    pub rte: String,
+    pub vc: String,
 }
 
 #[derive(Eq, PartialEq, Copy, Clone)]
@@ -79,8 +79,8 @@ enum Role {
 impl Guard for Role {
     async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         let state = state!(ctx);
-        let cookeis = ctx.data_unchecked::<tower_cookies::Cookies>();
-        let jar = cookeis.signed(&state.cookie_key);
+        let cookies = ctx.data_unchecked::<tower_cookies::Cookies>();
+        let jar = cookies.signed(&state.cookie_key);
         let token = jar.get("session");
         if let Some(token) = token {
             let user: Option<String> = state
@@ -109,6 +109,9 @@ impl Guard for Role {
                     *ctx.data_unchecked::<Auth>().0.lock().unwrap() = Some(user);
                     return Ok(());
                 }
+                return Err(crate::error::RtwalkError::UnauhorizedRequest
+                    .extend()
+                    .into());
             }
         }
         if *self == Self::UnAuthenticated {
@@ -167,7 +170,7 @@ scalar!(HasNextPage, "Boolean");
 impl QueryRoot {
     async fn info(&self, ctx: &Context<'_>) -> ApiInfo {
         let state = state!(ctx);
-        state.info
+        state.info.clone()
     }
 
     #[graphql(name = "Page")]

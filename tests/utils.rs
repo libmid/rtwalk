@@ -58,13 +58,13 @@ pub async fn setup(
     )
     .data(State {
         inner: Arc::new(InnerState {
-            site_name: "DreamH",
+            site_name: "DreamH".to_string(),
             info: ApiInfo {
                 major: 0,
                 minor: 1,
                 bugfix: 0,
-                rte: "ws://localhost:4001/rte",
-                vc: "ws://localhost:4002/ws",
+                rte: "ws://localhost:4001/rte".to_string(),
+                vc: "ws://localhost:4002/ws".to_string(),
             },
             redis: redis.clone(),
             rte_tx,
@@ -74,6 +74,8 @@ pub async fn setup(
             paseto_key: PasetoSymmetricKey::<V4, Local>::from(rusty_paseto::prelude::Key::from(
                 cookies_key[..32].as_bytes(),
             )),
+            smtp: None,
+            secure_cookies: false,
         }),
     })
     .finish();

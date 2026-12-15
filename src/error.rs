@@ -56,6 +56,8 @@ pub enum RtwalkError {
     InvalidFilePath,
     #[error("Invalid or empty event channel selection")]
     InvalidEventChannel,
+    #[error("Not implemented")]
+    NotImplemented,
 }
 
 impl ErrorExtensions for RtwalkError {
@@ -145,6 +147,10 @@ impl ErrorExtensions for RtwalkError {
             RtwalkError::InvalidEventChannel => {
                 trace!("{}", self);
                 e.set("tp", "INVALID_EVENT_CHANNEL");
+            }
+            RtwalkError::NotImplemented => {
+                trace!("{}", self);
+                e.set("tp", "NOT_IMPLEMENTED");
             }
         })
     }

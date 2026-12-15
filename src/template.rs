@@ -5,5 +5,5 @@ use sailfish::TemplateSimple;
 pub struct EmailVerify<'a> {
     pub username: &'a str,
     pub code: u64,
-    pub site_name: &'static str,
+    pub site_name: &'a str,
 }

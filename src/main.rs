@@ -4,7 +4,7 @@ use async_graphql::{http::GraphiQLSource, Schema};
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse, GraphQLSubscription};
 use axum::{
     extract::{FromRef, State},
-    http::{header::CONTENT_TYPE, Method},
+    http::{header::CONTENT_TYPE, HeaderValue, Method},
     response::{Html, IntoResponse},
     routing::{get, post},
     Router,
@@ -14,6 +14,7 @@ use cliparser::{
     types::{Argument, ArgumentOccurrence, ArgumentValueType, CliSpec, CliSpecMetaInfo},
 };
 use dotenvy::dotenv;
+use lettre::{transport::smtp::authentication::Credentials, AsyncSmtpTransport, Tokio1Executor};
 use opendal::Operator;
 use rtwalk::{
     gql::{ApiInfo, MergedMutationRoot, MergedQueryRoot, Subscription},
@@ -69,7 +70,7 @@ async fn gql(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    dotenv().unwrap();
+    let _ = dotenv();
     tracing_subscriber::fmt::init();
     let mut spec = CliSpec::new();
 
@@ -106,16 +107,69 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let surreal_client = Surreal::new::<Ws>(env::var("DB_URL").expect("DB_URL")).await?;
 
+    let db_user = env::var("DB_USER").unwrap_or_else(|_| "root".to_string());
+    let db_password = env::var("DB_PASSWORD").unwrap_or_else(|_| "root".to_string());
+    let db_ns = env::var("DB_NS").unwrap_or_else(|_| "dev".to_string());
+    let db_name = env::var("DB_NAME").unwrap_or_else(|_| "rtwalk".to_string());
+
     surreal_client
         .signin(Root {
-            username: "root".to_string(),
-            password: "root".to_string(),
+            username: db_user,
+            password: db_password,
         })
         .await?;
 
-    surreal_client.use_ns("dev").use_db("rtwalk").await?;
+    surreal_client.use_ns(db_ns).use_db(db_name).await?;
 
     let cookies_key = env::var("COOKIE_KEY").expect("COOKIE_KEY");
+    if cookies_key.len() < 64 {
+        return Err("COOKIE_KEY must be at least 64 bytes".into());
+    }
+    let secure_cookies = !matches!(
+        env::var("COOKIE_SECURE").ok().as_deref(),
+        Some("false") | Some("0")
+    );
+
+    let site_name = env::var("SITE_NAME").unwrap_or_else(|_| "DreamH".to_string());
+    let rte_url = env::var("RTE_URL").unwrap_or_else(|_| "http://127.0.0.1:4001/rte".to_string());
+    let vc_url = env::var("MISOSOUP_URL").unwrap_or_else(|_| "ws://localhost:4002/ws".to_string());
+
+    let smtp = if matches!(
+        env::var("SMTP_ENABLED").ok().as_deref(),
+        Some("true") | Some("1")
+    ) {
+        let from_name = env::var("SMTP_FROM_NAME")?;
+        let from_email = env::var("SMTP_FROM")?;
+        let username = env::var("SMTP_USERNAME")?;
+        let password = env::var("SMTP_PASSWORD")?;
+        let relay = env::var("SMTP_RELAY")?;
+        let port = env::var("SMTP_PORT")
+            .unwrap_or_else(|_| "587".to_string())
+            .parse::<u16>()?;
+
+        let mailer = AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&relay)?
+            .credentials(Credentials::new(username, password))
+            .port(port)
+            .build();
+
+        Some(state::SmtpConfig {
+            from_name,
+            from_email,
+            mailer,
+        })
+    } else {
+        None
+    };
+
+    let cors_origins = env::var("CORS_ORIGINS").unwrap_or_else(|_| {
+        "https://dreamh.net,http://localhost:3001,http://localhost:3000".to_string()
+    });
+    let allowed_origins = cors_origins
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<HeaderValue>())
+        .collect::<Result<Vec<_>, _>>()?;
 
     let opendal_service_builder = opendal::services::Fs::default().root("data/");
 
@@ -124,13 +178,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let state = state::State {
         inner: Arc::new(state::InnerState {
-            site_name: "DreamH",
+            site_name,
             info: ApiInfo {
                 major: 0,
                 minor: 1,
                 bugfix: 0,
-                rte: "http://127.0.0.1:4001/rte",
-                vc: "ws://localhost:4002/ws",
+                rte: rte_url,
+                vc: vc_url,
             },
             redis,
             rte_tx,
@@ -140,6 +194,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             paseto_key: PasetoSymmetricKey::<V4, Local>::from(rusty_paseto::prelude::Key::from(
                 cookies_key[..32].as_bytes(),
             )),
+            smtp,
+            secure_cookies,
         }),
     };
 
@@ -158,11 +214,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .layer(
             CorsLayer::new()
                 .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                .allow_origin([
-                    "https://dreamh.net".parse().unwrap(),
-                    "http://localhost:3001".parse().unwrap(),
-                    "http://localhost:3000".parse().unwrap(),
-                ])
+                .allow_origin(allowed_origins)
                 .allow_credentials(true)
                 .allow_headers([CONTENT_TYPE]),
         )

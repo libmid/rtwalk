@@ -8,13 +8,14 @@ use crate::{
     error::RtwalkError,
     models::file::{File, FileOps},
 };
-use async_graphql::{Guard, MaybeUndefined, OneofObject, Upload};
+use async_graphql::{MaybeUndefined, OneofObject, Upload};
 use rustis::{
     client::BatchPreparedCommand,
     commands::{GenericCommands, SetCommands, StringCommands},
 };
 use tower_cookies::cookie::time::Duration;
-use tower_cookies::Cookie;
+use tower_cookies::cookie::SameSite;
+use tower_cookies::{Cookie, Cookies};
 
 use super::super::{cookies, state, user, users, users::PasswordValidator, Role};
 use crate::models::user::{DBUser, User};
@@ -96,6 +97,59 @@ struct Bot {
 #[derive(Default)]
 pub struct UserMutationRoot;
 
+async fn create_session(
+    state: &crate::state::State,
+    cookies: &Cookies,
+    user: &User,
+) -> Result<(), RtwalkError> {
+    let token = cuid2::cuid();
+    let ttl = if user.bot {
+        config::BOT_SESSION_EXPIERY
+    } else {
+        config::SESSION_EXPIERY_SECONDS
+    };
+    let tracker_key = format!("auth_session_tracker:{}", user.id.to_string());
+
+    let mut pipeline = state.redis.create_pipeline();
+    pipeline
+        .set_with_options(
+            format!("auth_session:{}", &token),
+            serde_json::to_string(user).map_err(|e| {
+                RtwalkError::ImpossibleError("Serialization of User can't fail", Some(e.into()))
+            })?,
+            rustis::commands::SetCondition::None,
+            rustis::commands::SetExpiration::Ex(ttl),
+            false,
+        )
+        .forget();
+    pipeline.sadd(&tracker_key, &token).forget();
+    pipeline
+        .expire(&tracker_key, ttl, rustis::commands::ExpireOption::Gt)
+        .forget();
+    pipeline.execute::<()>().await?;
+
+    let signed_jar = cookies.signed(&state.cookie_key);
+    let mut cookie = Cookie::new("session", token);
+    cookie.set_path("/");
+    cookie.set_http_only(true);
+    cookie.set_same_site(SameSite::Lax);
+    cookie.set_secure(state.secure_cookies);
+    cookie.set_max_age(Duration::seconds(ttl as i64));
+    signed_jar.add(cookie);
+
+    Ok(())
+}
+
+fn clear_session_cookie(cookies: &Cookies, state: &crate::state::State) {
+    let jar = cookies.signed(&state.cookie_key);
+    let mut cookie = Cookie::new("session", "");
+    cookie.set_path("/");
+    cookie.set_http_only(true);
+    cookie.set_same_site(SameSite::Lax);
+    cookie.set_secure(state.secure_cookies);
+    jar.remove(cookie);
+}
+
 #[Object]
 impl UserMutationRoot {
     /// Account rgistration process starts here. Sends a code to your email.
@@ -158,61 +212,10 @@ impl UserMutationRoot {
             .extend_err(|_, _| {})?
             .into();
 
-        let token = cuid2::cuid();
-        let mut pipeline = state.redis.create_pipeline();
-        pipeline
-            .set_with_options(
-                format!("auth_session:{}", &token),
-                serde_json::to_string(&user)
-                    .map_err(|e| {
-                        RtwalkError::ImpossibleError(
-                            "Serialization of User can't fail",
-                            Some(e.into()),
-                        )
-                    })
-                    .extend_err(|_, _| {})?,
-                rustis::commands::SetCondition::None,
-                rustis::commands::SetExpiration::Ex(if user.bot {
-                    config::BOT_SESSION_EXPIERY
-                } else {
-                    config::SESSION_EXPIERY_SECONDS
-                }),
-                false,
-            )
-            .forget();
-        pipeline
-            .sadd(
-                format!("auth_session_tracker:{}", user.id.to_string()),
-                &token,
-            )
-            .forget();
-        pipeline
-            .expire(
-                format!("auth_session_tracker:{}", user.id.to_string()),
-                if user.bot {
-                    config::BOT_SESSION_EXPIERY
-                } else {
-                    config::SESSION_EXPIERY_SECONDS
-                },
-                rustis::commands::ExpireOption::Nx,
-            )
-            .forget();
-        pipeline
-            .execute::<()>()
-            .await
-            .map_err(|e| RtwalkError::RedisError(e))
-            .extend_err(|_, _| {})?;
         let cookies = cookies!(ctx);
-        let signed_jar = cookies.signed(&state.cookie_key);
-        let mut cookie = Cookie::new("session", token);
-        cookie.set_max_age(Duration::seconds(if user.bot {
-            config::BOT_SESSION_EXPIERY as i64
-        } else {
-            config::SESSION_EXPIERY_SECONDS as i64
-        }));
-        // TODO: Set secure
-        // cookie.set_secure(true);
-        signed_jar.add(cookie);
+        create_session(state, cookies, &user)
+            .await
+            .extend_err(|_, _| {})?;
 
         Ok(user)
     }
@@ -249,7 +252,7 @@ impl UserMutationRoot {
             .map_err(|e| RtwalkError::RedisError(e))
             .extend_err(|_, _| {})?;
 
-        jar.remove(Cookie::new("session", ""));
+        clear_session_cookie(cookies, state);
         Ok(true)
     }
 
@@ -280,8 +283,7 @@ impl UserMutationRoot {
             .map_err(|e| RtwalkError::RedisError(e))
             .extend_err(|_, _| {})?;
 
-        let jar = cookies.signed(&state.cookie_key);
-        jar.remove(Cookie::new("session", ""));
+        clear_session_cookie(cookies, state);
 
         Ok(true)
     }
@@ -346,63 +348,13 @@ impl UserMutationRoot {
                 .map_err(|e| RtwalkError::RedisError(e))
                 .extend_err(|_, _| {})?;
 
-            jar.remove(Cookie::new("session", ""));
+            clear_session_cookie(cookies, state);
         }
         {
             // login bot
-            let token = cuid2::cuid();
-            let mut pipeline = state.redis.create_pipeline();
-            pipeline
-                .set_with_options(
-                    format!("auth_session:{}", &token),
-                    serde_json::to_string(&bot)
-                        .map_err(|e| {
-                            RtwalkError::ImpossibleError(
-                                "Serialization of bot can't fail",
-                                Some(e.into()),
-                            )
-                        })
-                        .extend_err(|_, _| {})?,
-                    rustis::commands::SetCondition::None,
-                    rustis::commands::SetExpiration::Ex(if bot.bot {
-                        config::BOT_SESSION_EXPIERY
-                    } else {
-                        config::SESSION_EXPIERY_SECONDS
-                    }),
-                    false,
-                )
-                .forget();
-            pipeline
-                .sadd(
-                    format!("auth_session_tracker:{}", bot.id.to_string()),
-                    &token,
-                )
-                .forget();
-            pipeline
-                .expire(
-                    format!("auth_session_tracker:{}", bot.id.to_string()),
-                    if bot.bot {
-                        config::BOT_SESSION_EXPIERY
-                    } else {
-                        config::SESSION_EXPIERY_SECONDS
-                    },
-                    rustis::commands::ExpireOption::Nx,
-                )
-                .forget();
-            pipeline
-                .execute::<()>()
+            create_session(state, cookies, &bot)
                 .await
-                .map_err(|e| RtwalkError::RedisError(e))
                 .extend_err(|_, _| {})?;
-            let signed_jar = cookies.signed(&state.cookie_key);
-            let mut cookie = Cookie::new("session", token);
-            cookie.set_max_age(Duration::seconds(if bot.bot {
-                config::BOT_SESSION_EXPIERY as i64
-            } else {
-                config::SESSION_EXPIERY_SECONDS as i64
-            }));
-            cookie.set_secure(true);
-            signed_jar.add(cookie);
 
             Ok(bot)
         }
@@ -518,8 +470,7 @@ impl UserMutationRoot {
         _ctx: &Context<'_>,
         _email: String,
     ) -> async_graphql::Result<bool> {
-        // TODO:
-        todo!()
+        Err(RtwalkError::NotImplemented).extend_err(|_, _| {})
     }
 
     #[graphql(guard = "Role::Authenticated")]
@@ -613,63 +564,12 @@ impl UserMutationRoot {
         }
 
         // TODO: Modify sessions instead of logging everyone out
-        Role::Authenticated.check(ctx).await.extend_err(|_, _| {})?;
         self.logout_all(ctx).await.extend_err(|_, _| {})?;
 
-        let token = cuid2::cuid();
-        let mut pipeline = state.redis.create_pipeline();
-        pipeline
-            .set_with_options(
-                format!("auth_session:{}", &token),
-                serde_json::to_string(&user)
-                    .map_err(|e| {
-                        RtwalkError::ImpossibleError(
-                            "Serialization of User can't fail",
-                            Some(e.into()),
-                        )
-                    })
-                    .extend_err(|_, _| {})?,
-                rustis::commands::SetCondition::None,
-                rustis::commands::SetExpiration::Ex(if user.bot {
-                    config::BOT_SESSION_EXPIERY
-                } else {
-                    config::SESSION_EXPIERY_SECONDS
-                }),
-                false,
-            )
-            .forget();
-        pipeline
-            .sadd(
-                format!("auth_session_tracker:{}", user.id.to_string()),
-                &token,
-            )
-            .forget();
-        pipeline
-            .expire(
-                format!("auth_session_tracker:{}", user.id.to_string()),
-                if user.bot {
-                    config::BOT_SESSION_EXPIERY
-                } else {
-                    config::SESSION_EXPIERY_SECONDS
-                },
-                rustis::commands::ExpireOption::Nx,
-            )
-            .forget();
-        pipeline
-            .execute::<()>()
-            .await
-            .map_err(|e| RtwalkError::RedisError(e))
-            .extend_err(|_, _| {})?;
         let cookies = cookies!(ctx);
-        let signed_jar = cookies.signed(&state.cookie_key);
-        let mut cookie = Cookie::new("session", token);
-        cookie.set_max_age(Duration::seconds(if user.bot {
-            config::BOT_SESSION_EXPIERY as i64
-        } else {
-            config::SESSION_EXPIERY_SECONDS as i64
-        }));
-        cookie.set_secure(true);
-        signed_jar.add(cookie);
+        create_session(state, cookies, &user)
+            .await
+            .extend_err(|_, _| {})?;
 
         Ok(user)
     }
@@ -680,8 +580,7 @@ impl UserMutationRoot {
         _ctx: &Context<'_>,
         _to_ban_id: String,
     ) -> async_graphql::Result<bool> {
-        // TODO: Log the ban and who did it
-        todo!()
+        Err(RtwalkError::NotImplemented).extend_err(|_, _| {})
     }
 
     #[graphql(guard = Role::Authenticated)]

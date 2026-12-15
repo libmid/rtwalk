@@ -1,4 +1,3 @@
-use std::env;
 use std::ops::Deref;
 
 use crate::config;
@@ -16,14 +15,13 @@ use argon2::{
     Argon2,
 };
 use async_graphql::CustomValidator;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use cuid2::cuid;
 use lettre::message::header::ContentType;
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::{AsyncTransport, Message};
 use rand::Rng;
 
-use rustis::commands::GenericCommands;
+use rustis::commands::{GenericCommands, SetCommands};
 use rustis::{
     client::BatchPreparedCommand,
     commands::{SetCondition, SetExpiration, StringCommands},
@@ -31,6 +29,7 @@ use rustis::{
 use rusty_paseto::prelude::*;
 use sailfish::TemplateSimple;
 use surrealdb::types::RecordId;
+use tracing::warn;
 use zxcvbn::zxcvbn;
 
 use super::resolvers::users::{MultipleUserSelectCriteria, UserSelectCriteria};
@@ -55,6 +54,38 @@ impl<'a> CustomValidator<String> for PasswordValidator<'a> {
         }
         Ok(())
     }
+}
+
+async fn send_email(
+    state: &State,
+    to_name: &str,
+    to_email: &str,
+    subject: &str,
+    content_type: ContentType,
+    body: String,
+) -> Result<(), RtwalkError> {
+    let Some(ref smtp) = state.smtp else {
+        warn!("SMTP is disabled; skipping '{}' email", subject);
+        return Ok(());
+    };
+
+    let from = format!("{} <{}>", smtp.from_name, smtp.from_email)
+        .parse()
+        .map_err(|e: lettre::address::AddressError| RtwalkError::InternalError(e.into()))?;
+    let to = format!("{to_name} <{to_email}>")
+        .parse()
+        .map_err(|e: lettre::address::AddressError| RtwalkError::InternalError(e.into()))?;
+
+    let email_message = Message::builder()
+        .from(from)
+        .to(to)
+        .subject(subject)
+        .header(content_type)
+        .body(body)
+        .map_err(|e| RtwalkError::InternalError(e.into()))?;
+
+    smtp.mailer.send(email_message).await?;
+    Ok(())
 }
 
 pub async fn push_pending(
@@ -105,51 +136,20 @@ pub async fn push_pending(
     let template = EmailVerify {
         username: &username,
         code,
-        site_name: state.site_name,
+        site_name: &state.site_name,
     }
     .render_once()
     .expect("Can't fail");
 
-    // let email_message = Message::builder()
-    //     .from(
-    //         format!(
-    //             "{} <{}>",
-    //             env::var("SMTP_FROM_NAME").expect("SMTP_FROM_NAME must be set"),
-    //             env::var("SMTP_FROM").expect("SMTP_FROM must be set")
-    //         )
-    //         .parse()
-    //         .unwrap(),
-    //     )
-    //     .to(format!("{username} <{email}>").parse().unwrap())
-    //     .subject("Verify your email")
-    //     .header(ContentType::TEXT_HTML)
-    //     .body(template)
-    //     .unwrap();
-
-    // let creds = Credentials::new(
-    //     env::var("SMTP_USERNAME").expect("SMTP_USERNAME must be set"),
-    //     env::var("SMTP_PASSWORD").expect("SMTP_PASSWORD must be set"),
-    // );
-
-    // let mailer: AsyncSmtpTransport<Tokio1Executor> =
-    //     AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(
-    //         &env::var("SMTP_RELAY").expect("SMTP_RELAY must be set"),
-    //     )
-    //     .unwrap()
-    //     .credentials(creds)
-    //     .port(
-    //         env::var("SMTP_PORT")
-    //             .expect("SMTP_PORT must be set")
-    //             .parse::<u16>()
-    //             .expect("SMTP_PORT must be u16"),
-    //     )
-    //     .build();
-
-    // mailer.send(email_message).await?;
-
-    // TODO: Actually send the mail, just printing for now
-    // WARNING: Dont forget this ^
-    dbg!(code);
+    send_email(
+        state,
+        &username,
+        &email,
+        "Verify your email",
+        ContentType::TEXT_HTML,
+        template,
+    )
+    .await?;
     // Construct user and secret.
     let (pending_user_key, tries_remaining_key, secret_key, verification_code_key) = (
         format!("pending:{}", &username),
@@ -223,25 +223,30 @@ pub async fn verify_user(
     code: u64,
 ) -> Result<DBUser, RtwalkError> {
     let user: Option<String> = state.redis.get(format!("pending:{}", &username)).await?;
-    if user.is_none() {}
     if let Some(user) = user {
         let mut pipeline = state.redis.create_pipeline();
         pipeline
-            .get::<_, u64>(format!("remaining_tries:{}", &username))
+            .get::<_, Option<u64>>(format!("remaining_tries:{}", &username))
             .queue();
         pipeline
-            .get::<_, String>(format!("pending_secret:{}", &username))
+            .get::<_, Option<String>>(format!("pending_secret:{}", &username))
             .queue();
         pipeline
-            .get::<_, String>(format!("verification_code:{}", &username))
+            .get::<_, Option<u64>>(format!("verification_code:{}", &username))
             .queue();
 
-        // Can this fail? If TTL expires between user fetch and this then yes,
-        // In that case we say its an internal server error.
-        let (remaining_tries, pending_secret, verification_code): (u64, String, u64) =
-            pipeline.execute().await?;
+        let (remaining_tries, pending_secret, verification_code): (
+            Option<u64>,
+            Option<String>,
+            Option<u64>,
+        ) = pipeline.execute().await?;
+        let (Some(remaining_tries), Some(pending_secret), Some(verification_code)) =
+            (remaining_tries, pending_secret, verification_code)
+        else {
+            return Err(RtwalkError::VerificationCodeExpired);
+        };
+
         if remaining_tries == 0 {
-            // Delete keys
             let mut pipeline = state.redis.create_pipeline();
             pipeline.del(format!("pending:{}", &username)).forget();
             pipeline
@@ -257,10 +262,22 @@ pub async fn verify_user(
             return Err(RtwalkError::VerificationCodeExpired);
         }
 
-        // Compare verification code
-        // TODO: Maybe change this to be black box comparison?
         if code != verification_code {
-            // TODO: This might create a key without TTL if remaining_tries has already expired
+            if remaining_tries <= 1 {
+                let mut pipeline = state.redis.create_pipeline();
+                pipeline.del(format!("pending:{}", &username)).forget();
+                pipeline
+                    .del(format!("remaining_tries:{}", &username))
+                    .forget();
+                pipeline
+                    .del(format!("pending_secret:{}", &username))
+                    .forget();
+                pipeline
+                    .del(format!("verification_code:{}", &username))
+                    .forget();
+                pipeline.execute::<()>().await?;
+                return Err(RtwalkError::VerificationCodeExpired);
+            }
             state
                 .redis
                 .decr(format!("remaining_tries:{}", &username))
@@ -405,7 +422,7 @@ pub async fn login_user(
         .map_err(|e| RtwalkError::InternalError(e.into()))??
         {
             let banned: Option<bool> = res.take((0, "banned"))?;
-            if banned.unwrap() {
+            if banned.unwrap_or(false) {
                 return Err(RtwalkError::BannedUser);
             }
 
@@ -485,10 +502,15 @@ pub async fn reset_password(state: &State, email: &str) -> Result<(), RtwalkErro
     let password_hash: Option<String> = res.take((0, "password"))?;
     let bot: Option<bool> = res.take((0, "bot"))?;
     if let Some(password_hash) = password_hash {
-        if bot.unwrap() {
+        if bot.unwrap_or(false) {
             return Err(RtwalkError::UnauthenticatedRequest);
         }
+        let expires_at = (Utc::now() + Duration::minutes(15)).to_rfc3339();
         let token = PasetoBuilder::<V4, Local>::default()
+            .set_claim(
+                ExpirationClaim::try_from(expires_at.as_str())
+                    .map_err(|e| RtwalkError::InternalError(e.into()))?,
+            )
             .set_claim(
                 CustomClaim::try_from(("password_hash", password_hash)).map_err(|_| {
                     RtwalkError::ImpossibleError("Claim from (&str, &str) will be successful", None)
@@ -499,8 +521,15 @@ pub async fn reset_password(state: &State, email: &str) -> Result<(), RtwalkErro
             })?)
             .build(&state.paseto_key)
             .map_err(|e| RtwalkError::InternalError(e.into()))?;
-        // TODO: Send this token to the email
-        dbg!(token);
+        send_email(
+            state,
+            email,
+            email,
+            "Reset your password",
+            ContentType::TEXT_PLAIN,
+            format!("Use this token to reset your password:\n\n{token}"),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -514,18 +543,22 @@ pub async fn set_new_password(
         .parse(&token, &state.paseto_key)
         .map_err(|_| RtwalkError::InvalidPasswordResetToken)?;
 
-    let password_hash = data["password_hash"].to_string();
-    let password_hash = password_hash[1..password_hash.len() - 1].to_string();
-    let email = data["email"].to_string();
-    let email = email[1..email.len() - 1].to_string();
+    let password_hash = data["password_hash"]
+        .as_str()
+        .ok_or(RtwalkError::InvalidPasswordResetToken)?
+        .to_string();
+    let email = data["email"]
+        .as_str()
+        .ok_or(RtwalkError::InvalidPasswordResetToken)?
+        .to_string();
     let mut res = state
         .db
-        .query("SELECT 1 FROM user_secret WHERE password = $password_hash AND email = $email")
+        .query("SELECT user FROM user_secret WHERE password = $password_hash AND email = $email")
         .bind(("password_hash", password_hash))
         .bind(("email", email.clone()))
         .await?;
-    let exists: Option<u64> = res.take((0, "1"))?;
-    if exists.is_some() {
+    let user_id: Option<RecordId> = res.take((0, "user"))?;
+    if let Some(user_id) = user_id {
         let new_password_hash = tokio::task::spawn_blocking(move || {
             let salt = SaltString::generate(&mut OsRng);
             let argon2 = Argon2::default();
@@ -543,6 +576,17 @@ pub async fn set_new_password(
             .bind(("new_password_hash", new_password_hash))
             .bind(("email", email))
             .await?;
+
+        let user_key = Key(user_id.key).to_string();
+        let tracker_key = format!("auth_session_tracker:{user_key}");
+        let sessions: Vec<String> = state.redis.smembers(&tracker_key).await?;
+        let mut pipeline = state.redis.create_pipeline();
+        for session in sessions {
+            pipeline.del(format!("auth_session:{session}")).forget();
+        }
+        pipeline.del(tracker_key).forget();
+        pipeline.execute::<()>().await?;
+
         return Ok(());
     }
     Err(RtwalkError::InvalidPasswordResetToken)
