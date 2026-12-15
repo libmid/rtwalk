@@ -51,7 +51,7 @@ pub async fn fetch_posts(
             queries.push("SELECT * FROM $ids LIMIT $limit START $start");
 
             if page_info.needs_page_info {
-                queries.push("SELECT count() as total FROM $ids");
+                queries.push("SELECT count() as total FROM $ids GROUP ALL");
             }
             let query = state.db.query(queries.join(";"));
             let mut res = query
@@ -62,19 +62,12 @@ pub async fn fetch_posts(
                         .collect::<Vec<_>>(),
                 ))
                 .bind(("limit", page_info.per_page))
-                .bind(("start", (page_info.page - 1) * page_info.per_page))
+                .bind(("start", page_info.offset()))
                 .await?;
 
             if page_info.needs_page_info {
                 if let Some(total) = res.take((1, "total"))? {
-                    page_info
-                        .total
-                        .0
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                    page_info.has_next_page.0.store(
-                        total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    page_info.set_total(total);
                 }
             }
 
@@ -82,28 +75,21 @@ pub async fn fetch_posts(
         }
         MultiplePostSelectCriteria::Forum(id) => {
             queries.clear();
-            queries.push("SELECT * FROM post WHERE forum.id = $forum_id LIMIT $limit START $start");
+            queries.push("SELECT * FROM post WHERE forum = $forum_id LIMIT $limit START $start");
 
             if page_info.needs_page_info {
-                queries.push("SELECT count() as total FROM post WHERE forum.id = $forum_id");
+                queries.push("SELECT count() as total FROM post WHERE forum = $forum_id GROUP ALL");
             }
             let query = state.db.query(queries.join(";"));
             let mut res = query
                 .bind(("forum_id", RecordId::new("forum", id.0)))
                 .bind(("limit", page_info.per_page))
-                .bind(("start", (page_info.page - 1) * page_info.per_page))
+                .bind(("start", page_info.offset()))
                 .await?;
 
             if page_info.needs_page_info {
                 if let Some(total) = res.take((1, "total"))? {
-                    page_info
-                        .total
-                        .0
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                    page_info.has_next_page.0.store(
-                        total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    page_info.set_total(total);
                 }
             }
 
@@ -115,24 +101,17 @@ pub async fn fetch_posts(
                 queries
                     .push("SELECT * FROM post ORDER BY created_at ASC LIMIT $limit START $start");
                 if page_info.needs_page_info {
-                    queries.push("SELECT count() as total FROM post")
+                    queries.push("SELECT count() as total FROM post GROUP ALL")
                 }
                 let query = state.db.query(queries.join(";"));
                 let mut res = query
                     .bind(("limit", page_info.per_page))
-                    .bind(("start", (page_info.page - 1) * page_info.per_page))
+                    .bind(("start", page_info.offset()))
                     .await?;
 
                 if page_info.needs_page_info {
                     if let Some(total) = res.take((1, "total"))? {
-                        page_info
-                            .total
-                            .0
-                            .store(total, std::sync::atomic::Ordering::Relaxed);
-                        page_info.has_next_page.0.store(
-                            total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
+                        page_info.set_total(total);
                     }
                 }
 
@@ -142,25 +121,18 @@ pub async fn fetch_posts(
                 queries.clear();
                 queries.push("SELECT * FROM post WHERE title @0@ $query OR content @1@ $query ORDER BY created_at ASC LIMIT $limit START $start");
                 if page_info.needs_page_info {
-                    queries.push("SELECT count() as total FROM post WHERE title @0@ $query OR content @1@ $query")
+                    queries.push("SELECT count() as total FROM post WHERE title @0@ $query OR content @1@ $query GROUP ALL")
                 }
                 let query = state.db.query(queries.join(";"));
                 let mut res = query
                     .bind(("query", search))
                     .bind(("limit", page_info.per_page))
-                    .bind(("start", (page_info.page - 1) * page_info.per_page))
+                    .bind(("start", page_info.offset()))
                     .await?;
 
                 if page_info.needs_page_info {
                     if let Some(total) = res.take((1, "total"))? {
-                        page_info
-                            .total
-                            .0
-                            .store(total, std::sync::atomic::Ordering::Relaxed);
-                        page_info.has_next_page.0.store(
-                            total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
+                        page_info.set_total(total);
                     }
                 }
 

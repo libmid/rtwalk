@@ -36,29 +36,22 @@ pub async fn fetch_comments(
         MultipleCommentSelectCriteria::Post(id) => {
             queries.clear();
             queries
-                .push("SELECT * FROM comment WHERE post.id = $post_id LIMIT $limit START $start");
+                .push("SELECT * FROM comment WHERE post = $post_id LIMIT $limit START $start");
 
             if page_info.needs_page_info {
-                queries.push("SELECT count() as total FROM comment WHERE post.id = $forum_id");
+                queries.push("SELECT count() as total FROM comment WHERE post = $post_id GROUP ALL");
             }
 
             let query = state.db.query(queries.join(";"));
             let mut res = query
                 .bind(("post_id", RecordId::new("post", id.0)))
                 .bind(("limit", page_info.per_page))
-                .bind(("start", (page_info.page - 1) * page_info.per_page))
+                .bind(("start", page_info.offset()))
                 .await?;
 
             if page_info.needs_page_info {
                 if let Some(total) = res.take((1, "total"))? {
-                    page_info
-                        .total
-                        .0
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                    page_info.has_next_page.0.store(
-                        total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    page_info.set_total(total);
                 }
             }
 
@@ -68,25 +61,18 @@ pub async fn fetch_comments(
             queries.clear();
             queries.push("SELECT * FROM comment WHERE content @1@ $query ORDER BY created_at ASC LIMIT $limit START $start");
             if page_info.needs_page_info {
-                queries.push("SELECT count() as total FROM comment WHERE content @1@ $query")
+                queries.push("SELECT count() as total FROM comment WHERE content @1@ $query GROUP ALL")
             }
             let query = state.db.query(queries.join(";"));
             let mut res = query
                 .bind(("query", search))
                 .bind(("limit", page_info.per_page))
-                .bind(("start", (page_info.page - 1) * page_info.per_page))
+                .bind(("start", page_info.offset()))
                 .await?;
 
             if page_info.needs_page_info {
                 if let Some(total) = res.take((1, "total"))? {
-                    page_info
-                        .total
-                        .0
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                    page_info.has_next_page.0.store(
-                        total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    page_info.set_total(total);
                 }
             }
 

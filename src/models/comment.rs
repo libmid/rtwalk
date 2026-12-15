@@ -19,8 +19,8 @@ pub struct DBComment {
 
 impl DBComment {
     pub fn new(content: Option<String>, attachments: Vec<File>, commenter: Key, post: Key) -> Self {
-        let created_at = DateTime::default();
-        let edited_at = created_at.clone();
+        let created_at = Utc::now();
+        let edited_at = created_at;
         Self {
             id: RecordId::new("comment", cuid()),
             commenter: RecordId::new("user", commenter.0),

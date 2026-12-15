@@ -48,6 +48,10 @@ pub enum RtwalkError {
     PostNotFound,
     #[error("Comment not found")]
     CommentNotFound,
+    #[error("Forum is locked")]
+    ForumLocked,
+    #[error("Post is locked")]
+    PostLocked,
 }
 
 impl ErrorExtensions for RtwalkError {
@@ -121,6 +125,14 @@ impl ErrorExtensions for RtwalkError {
             RtwalkError::CommentNotFound => {
                 trace!("{}", self);
                 e.set("tp", "COMMENT_NOT_FOUND");
+            }
+            RtwalkError::ForumLocked => {
+                trace!("{}", self);
+                e.set("tp", "FORUM_LOCKED");
+            }
+            RtwalkError::PostLocked => {
+                trace!("{}", self);
+                e.set("tp", "POST_LOCKED");
             }
         })
     }

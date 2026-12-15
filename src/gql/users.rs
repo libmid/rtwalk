@@ -16,7 +16,7 @@ use argon2::{
     Argon2,
 };
 use async_graphql::CustomValidator;
-use chrono::DateTime;
+use chrono::Utc;
 use cuid2::cuid;
 use lettre::message::header::ContentType;
 use lettre::transport::smtp::authentication::Credentials;
@@ -550,7 +550,7 @@ pub async fn set_new_password(
 
 pub async fn update_user(state: &State, updated_user: User) -> Result<DBUser, RtwalkError> {
     let mut db_user: DBUser = updated_user.into();
-    db_user.modified_at = DateTime::default();
+    db_user.modified_at = Utc::now();
 
     let mut exists = state
         .db
@@ -600,7 +600,7 @@ pub async fn fetch_users(
             queries.push("SELECT * FROM $ids LIMIT $limit START $start");
 
             if page_info.needs_page_info {
-                queries.push("SELECT count() as total FROM $ids");
+                queries.push("SELECT count() as total FROM $ids GROUP ALL");
             }
 
             let query = state.db.query(queries.join(";"));
@@ -612,19 +612,12 @@ pub async fn fetch_users(
                         .collect::<Vec<_>>(),
                 ))
                 .bind(("limit", page_info.per_page))
-                .bind(("start", (page_info.page - 1) * page_info.per_page))
+                .bind(("start", page_info.offset()))
                 .await?;
 
             if page_info.needs_page_info {
                 if let Some(total) = res.take((1, "total"))? {
-                    page_info
-                        .total
-                        .0
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                    page_info.has_next_page.0.store(
-                        total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    page_info.set_total(total);
                 }
             }
 
@@ -636,26 +629,19 @@ pub async fn fetch_users(
                 .push("SELECT * FROM user WHERE username IN $usernames LIMIT $limit START $start");
 
             if page_info.needs_page_info {
-                queries.push("SELECT count() as total FROM user WHERE username IN $usernames");
+                queries.push("SELECT count() as total FROM user WHERE username IN $usernames GROUP ALL");
             }
 
             let query = state.db.query(queries.join(";"));
             let mut res = query
                 .bind(("usernames", usernames))
                 .bind(("limit", page_info.per_page))
-                .bind(("start", (page_info.page - 1) * page_info.per_page))
+                .bind(("start", page_info.offset()))
                 .await?;
 
             if page_info.needs_page_info {
                 if let Some(total) = res.take((1, "total"))? {
-                    page_info
-                        .total
-                        .0
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                    page_info.has_next_page.0.store(
-                        total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    page_info.set_total(total);
                 }
             }
             res.take(0)?
@@ -664,26 +650,19 @@ pub async fn fetch_users(
             queries.clear();
             queries.push("SELECT * FROM user WHERE username @0@ $query OR display_name @1@ $query OR bio @2@ $query ORDER BY created_at ASC LIMIT $limit START $start");
             if page_info.needs_page_info {
-                queries.push("SELECT count() as total FROM user WHERE username @0@ $query OR display_name @1@ $query OR bio @2@ $query")
+                queries.push("SELECT count() as total FROM user WHERE username @0@ $query OR display_name @1@ $query OR bio @2@ $query GROUP ALL")
             }
 
             let query = state.db.query(queries.join(";"));
             let mut res = query
                 .bind(("query", search))
                 .bind(("limit", page_info.per_page))
-                .bind(("start", (page_info.page - 1) * page_info.per_page))
+                .bind(("start", page_info.offset()))
                 .await?;
 
             if page_info.needs_page_info {
                 if let Some(total) = res.take((1, "total"))? {
-                    page_info
-                        .total
-                        .0
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                    page_info.has_next_page.0.store(
-                        total > (page_info.page - 1) * page_info.per_page + page_info.per_page,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    page_info.set_total(total);
                 }
             }
 

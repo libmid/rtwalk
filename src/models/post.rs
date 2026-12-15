@@ -1,5 +1,3 @@
-use std::time::SystemTime;
-
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
 use cuid2::cuid;
@@ -32,10 +30,10 @@ impl DBPost {
         poster: Key,
         forum: Key,
     ) -> Self {
-        let created_at: DateTime<Utc> = SystemTime::now().into();
-        let edited_at = created_at.clone();
+        let created_at = Utc::now();
+        let edited_at = created_at;
         Self {
-            id: RecordId::new("forum", cuid()),
+            id: RecordId::new("post", cuid()),
             poster: RecordId::new("user", poster.0),
             forum: RecordId::new("forum", forum.0),
             title,

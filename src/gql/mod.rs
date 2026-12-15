@@ -135,6 +135,22 @@ pub struct PageInfo {
     has_next_page: HasNextPage,
 }
 
+impl PageInfo {
+    pub fn offset(&self) -> u32 {
+        self.page.saturating_sub(1).saturating_mul(self.per_page)
+    }
+
+    pub fn set_total(&self, total: u32) {
+        self.total
+            .0
+            .store(total, std::sync::atomic::Ordering::Relaxed);
+        let end = self.offset().saturating_add(self.per_page);
+        self.has_next_page
+            .0
+            .store(total > end, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct TotalCount(pub AtomicU32);
 #[derive(Serialize, Deserialize, Default)]
@@ -154,8 +170,8 @@ impl QueryRoot {
     async fn page(
         &self,
         ctx: &Context<'_>,
-        #[graphql(default = 1)] page: u32,
-        #[graphql(default = 20)] per_page: u32,
+        #[graphql(default = 1, validator(minimum = 1))] page: u32,
+        #[graphql(default = 20, validator(minimum = 1, maximum = 100))] per_page: u32,
     ) -> Result<Page> {
         let mut needs_page_info = false;
 

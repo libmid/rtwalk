@@ -1,5 +1,5 @@
 use async_graphql::{Context, MaybeUndefined, Object, OneofObject, ResultExt, Upload};
-use chrono::DateTime;
+use chrono::Utc;
 use cuid2::cuid;
 use rustis::commands::PubSubCommands;
 
@@ -10,6 +10,8 @@ use crate::{
     models::{
         comment::{Comment, DBComment},
         file::{File, FileOps},
+        forum::DBForum,
+        post::DBPost,
         CommentCreateEvent, CommentEditEvent, Key, RtEvent, RtEventData, RtEventType,
     },
 };
@@ -31,6 +33,30 @@ impl CommentMutationRoot {
     ) -> async_graphql::Result<Comment> {
         let user = user!(ctx);
         let state = state!(ctx);
+
+        let post_record: Option<DBPost> = state
+            .db
+            .select(("post", post.0.clone()))
+            .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
+        let post_record = post_record
+            .ok_or(RtwalkError::PostNotFound)
+            .extend_err(|_, _| {})?;
+        if post_record.locked && !user.admin {
+            return Err(RtwalkError::PostLocked).extend_err(|_, _| {});
+        }
+        let forum_record: Option<DBForum> = state
+            .db
+            .select(("forum", post_record.forum.key.clone()))
+            .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
+        if let Some(forum_record) = forum_record {
+            if forum_record.locked && !user.admin {
+                return Err(RtwalkError::ForumLocked).extend_err(|_, _| {});
+            }
+        }
 
         let mut uploads = vec![];
         for v in attachments {
@@ -71,7 +97,9 @@ impl CommentMutationRoot {
                 })
                 .expect("Cant fail to serialize self constructed data"),
             )
-            .await?;
+            .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
 
         Ok(comment)
     }
@@ -87,13 +115,43 @@ impl CommentMutationRoot {
         let state = state!(ctx);
         let user = user!(ctx);
 
-        let comment: Option<DBComment> = state.db.select(("comment", comment_id.0)).await?;
+        let comment: Option<DBComment> = state
+            .db
+            .select(("comment", comment_id.0))
+            .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
 
         if let Some(mut comment) = comment {
             let original_comment: Comment = comment.clone().into();
 
             if user.id.0 != comment.commenter.key {
                 return Err(RtwalkError::UnauhorizedRequest).extend_err(|_, _| {});
+            }
+
+            if !user.admin {
+                let parent_post: Option<DBPost> = state
+                    .db
+                    .select(("post", comment.post.key.clone()))
+                    .await
+                    .map_err(RtwalkError::from)
+                    .extend_err(|_, _| {})?;
+                if let Some(parent_post) = parent_post {
+                    if parent_post.locked {
+                        return Err(RtwalkError::PostLocked).extend_err(|_, _| {});
+                    }
+                    let parent_forum: Option<DBForum> = state
+                        .db
+                        .select(("forum", parent_post.forum.key.clone()))
+                        .await
+                        .map_err(RtwalkError::from)
+                        .extend_err(|_, _| {})?;
+                    if let Some(parent_forum) = parent_forum {
+                        if parent_forum.locked {
+                            return Err(RtwalkError::ForumLocked).extend_err(|_, _| {});
+                        }
+                    }
+                }
             }
 
             if content.is_null() {
@@ -106,11 +164,18 @@ impl CommentMutationRoot {
                 for attachment in &comment.attachments {
                     attachment.delete(&state.op).await.extend_err(|_, _| {})?;
                 }
+                comment.attachments.clear();
             }
 
-            comment.edited_at = DateTime::default();
+            comment.edited_at = Utc::now();
 
-            let res: Option<DBComment> = state.db.update(&comment.id).content(comment).await?;
+            let res: Option<DBComment> = state
+                .db
+                .update(&comment.id)
+                .content(comment)
+                .await
+                .map_err(RtwalkError::from)
+                .extend_err(|_, _| {})?;
 
             let updated_comment: Comment = res.expect("Comment exists").into();
 
@@ -127,7 +192,9 @@ impl CommentMutationRoot {
                     })
                     .expect("Cant fail to serialize self constructed data"),
                 )
-                .await?;
+                .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
 
             Ok(updated_comment)
         } else {

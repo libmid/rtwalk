@@ -1,5 +1,5 @@
 use async_graphql::{Context, MaybeUndefined, Object, OneofObject, ResultExt, Upload};
-use chrono::DateTime;
+use chrono::Utc;
 use cuid2::cuid;
 use rustis::commands::PubSubCommands;
 
@@ -9,6 +9,7 @@ use crate::{
     gql::{posts, state, user},
     models::{
         file::{File, FileOps},
+        forum::DBForum,
         post::{DBPost, Post},
         Key, PostCreateEvent, PostEditEvent, RtEvent, RtEventData, RtEventType,
     },
@@ -33,6 +34,19 @@ impl PostMutationRoot {
     ) -> async_graphql::Result<Post> {
         let user = user!(ctx);
         let state = state!(ctx);
+
+        let forum_record: Option<DBForum> = state
+            .db
+            .select(("forum", forum.0.clone()))
+            .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
+        let forum_record = forum_record
+            .ok_or(RtwalkError::ForumNotFound)
+            .extend_err(|_, _| {})?;
+        if forum_record.locked && !user.admin {
+            return Err(RtwalkError::ForumLocked).extend_err(|_, _| {});
+        }
 
         let mut uploads = vec![];
         for v in attachments {
@@ -71,7 +85,9 @@ impl PostMutationRoot {
                 })
                 .expect("Cant fail to serialize self constructed data"),
             )
-            .await?;
+            .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
 
         Ok(post)
     }
@@ -89,13 +105,22 @@ impl PostMutationRoot {
         let state = state!(ctx);
         let user = user!(ctx);
 
-        let post: Option<DBPost> = state.db.select(("post", post_id.0)).await?;
+        let post: Option<DBPost> = state
+            .db
+            .select(("post", post_id.0))
+            .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
 
         if let Some(mut post) = post {
             let original_post: Post = post.clone().into();
 
             if user.id.0 != post.poster.key {
                 return Err(RtwalkError::UnauhorizedRequest).extend_err(|_, _| {});
+            }
+
+            if post.locked && !user.admin {
+                return Err(RtwalkError::PostLocked).extend_err(|_, _| {});
             }
 
             if let Some(title) = title {
@@ -116,11 +141,18 @@ impl PostMutationRoot {
                 for attachment in &post.attachments {
                     attachment.delete(&state.op).await.extend_err(|_, _| {})?;
                 }
+                post.attachments.clear();
             }
 
-            post.edited_at = DateTime::default();
+            post.edited_at = Utc::now();
 
-            let res: Option<DBPost> = state.db.update(&post.id).content(post).await?;
+            let res: Option<DBPost> = state
+                .db
+                .update(&post.id)
+                .content(post)
+                .await
+                .map_err(RtwalkError::from)
+                .extend_err(|_, _| {})?;
 
             let updated_post: Post = res.expect("Post exists").into();
 
@@ -137,7 +169,9 @@ impl PostMutationRoot {
                     })
                     .expect("Cant fail to serialize self constructed data"),
                 )
-                .await?;
+                .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
 
             Ok(updated_post)
         } else {

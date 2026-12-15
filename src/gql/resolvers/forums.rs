@@ -51,11 +51,36 @@ impl ForumMutationRoot {
         let state = state!(ctx);
         let user = user!(ctx);
 
-        let forum: Option<DBForum> = state.db.select(("forum", forum_id.0)).await?;
+        let forum: Option<DBForum> = state
+            .db
+            .select(("forum", forum_id.0))
+            .await
+            .map_err(RtwalkError::from)
+            .extend_err(|_, _| {})?;
 
         if let Some(mut forum) = forum {
             if user.id.0 != forum.owner.key {
                 return Err(RtwalkError::UnauhorizedRequest).extend_err(|_, _| {});
+            }
+
+            if let Some(ref new_name) = name {
+                if new_name != &forum.name {
+                    let mut exists = state
+                        .db
+                        .query("SELECT 1 FROM forum WHERE name = $name AND id != $id")
+                        .bind(("name", new_name.clone()))
+                        .bind(("id", forum.id.clone()))
+                        .await
+                        .map_err(RtwalkError::from)
+                        .extend_err(|_, _| {})?;
+                    let name_exists: Option<u64> = exists
+                        .take((0, "1"))
+                        .map_err(RtwalkError::from)
+                        .extend_err(|_, _| {})?;
+                    if name_exists.is_some() {
+                        return Err(RtwalkError::ForumAlreadyExists).extend_err(|_, _| {});
+                    }
+                }
             }
 
             if let Some(name) = name {
@@ -116,7 +141,13 @@ impl ForumMutationRoot {
                 forum.banner = Some(banner_file);
             }
 
-            let res: Option<DBForum> = state.db.update(&forum.id).content(forum).await?;
+            let res: Option<DBForum> = state
+                .db
+                .update(&forum.id)
+                .content(forum)
+                .await
+                .map_err(RtwalkError::from)
+                .extend_err(|_, _| {})?;
 
             Ok(res.expect("Forum exists").into())
         } else {

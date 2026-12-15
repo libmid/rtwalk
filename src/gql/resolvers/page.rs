@@ -37,7 +37,7 @@ impl Page {
             .map_err(|e| RtwalkError::OpendalError(e))
             .extend_err(|_, _| {})?
             .into_iter()
-            .skip(((self.page_info.page - 1) * self.page_info.per_page) as usize)
+            .skip(self.page_info.offset() as usize)
             .take(self.page_info.per_page as usize)
             .map(|f| File {
                 loc: f.path().to_string() + f.name(),

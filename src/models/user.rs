@@ -22,8 +22,8 @@ pub struct DBUser {
 impl DBUser {
     /// Creates a new [`DBUser`].
     pub fn new(username: String, bot: bool, owner: Option<RecordId>) -> Self {
-        let created_at = DateTime::default();
-        let modified_at = created_at.clone();
+        let created_at = Utc::now();
+        let modified_at = created_at;
         DBUser {
             id: RecordId::new("user", cuid2::cuid()),
             username: username.clone(),
