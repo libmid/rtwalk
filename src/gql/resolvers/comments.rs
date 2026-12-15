@@ -92,7 +92,7 @@ impl CommentMutationRoot {
         state
             .redis
             .publish(
-                "rte-comment-create",
+                crate::rte::CHANNEL_COMMENT_CREATE,
                 serde_json::to_vec(&RtEvent {
                     ty: RtEventType::CommentCreate,
                     event_data: RtEventData::CommentCreate(CommentCreateEvent {
@@ -186,7 +186,7 @@ impl CommentMutationRoot {
             state
                 .redis
                 .publish(
-                    "rte-comment-update",
+                    crate::rte::CHANNEL_COMMENT_UPDATE,
                     serde_json::to_vec(&RtEvent {
                         ty: RtEventType::CommentEdit,
                         event_data: RtEventData::CommentEdit(CommentEditEvent {

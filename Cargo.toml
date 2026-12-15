@@ -11,7 +11,7 @@ argon2 = "0.5.3"
 async-graphql = { version = "7.2.1", features = ["apollo_tracing", "dataloader"] }
 async-graphql-axum = "7.2.1"
 async-stream = "0.3.6"
-axum = { version = "0.8.9", features = ["http2", "ws"], default-features = false }
+axum = { version = "0.8.9", features = ["http2", "ws", "tokio"], default-features = false }
 bytes = "1.9.0"
 chrono = "0.4.39"
 cliparser = "0.1.2"
@@ -28,7 +28,7 @@ serde = { version = "1.0.216", features = ["derive"], default-features = false }
 serde_json = "1.0.134"
 surrealdb = "3.0.5"
 thiserror = "2.0.9"
-tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread"], default-features = false }
+tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread", "sync", "time"], default-features = false }
 tower-cookies = { version = "0.11.0", features = ["signed"] }
 tower-http = { version = "0.6.2", features = ["cors"] }
 tracing = "0.1.41"

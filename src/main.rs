@@ -3,7 +3,7 @@ use std::{env, error::Error, sync::Arc};
 use async_graphql::{http::GraphiQLSource, Schema};
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse, GraphQLSubscription};
 use axum::{
-    extract::State,
+    extract::{FromRef, State},
     http::{header::CONTENT_TYPE, Method},
     response::{Html, IntoResponse},
     routing::{get, post},
@@ -17,7 +17,7 @@ use dotenvy::dotenv;
 use opendal::Operator;
 use rtwalk::{
     gql::{ApiInfo, MergedMutationRoot, MergedQueryRoot, Subscription},
-    rte::rte_sse_handler,
+    rte::{rte_sse_handler, spawn_rte_bridge},
     state::{self, Auth},
 };
 use rustis::client::Client;
@@ -27,6 +27,24 @@ use tokio::net::TcpListener;
 use tower_cookies::{CookieManagerLayer, Cookies, Key};
 use tower_http::cors::CorsLayer;
 use tracing::info;
+
+#[derive(Clone)]
+struct AppState {
+    schema: Schema<MergedQueryRoot, MergedMutationRoot, Subscription>,
+    state: state::State,
+}
+
+impl FromRef<AppState> for Schema<MergedQueryRoot, MergedMutationRoot, Subscription> {
+    fn from_ref(input: &AppState) -> Self {
+        input.schema.clone()
+    }
+}
+
+impl FromRef<AppState> for state::State {
+    fn from_ref(input: &AppState) -> Self {
+        input.state.clone()
+    }
+}
 
 async fn graphiql() -> impl IntoResponse {
     Html(
@@ -101,12 +119,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let opendal_service_builder = opendal::services::Fs::default().root("data/");
 
-    let schema = Schema::build(
-        MergedQueryRoot::default(),
-        MergedMutationRoot::default(),
-        Subscription,
-    )
-    .data(state::State {
+    let (rte_tx, _) = tokio::sync::broadcast::channel(256);
+    spawn_rte_bridge(pubsub_redis, rte_tx.clone()).await?;
+
+    let state = state::State {
         inner: Arc::new(state::InnerState {
             site_name: "DreamH",
             info: ApiInfo {
@@ -117,7 +133,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 vc: "ws://localhost:4002/ws",
             },
             redis,
-            pubsub: pubsub_redis,
+            rte_tx,
             db: surreal_client,
             op: Operator::new(opendal_service_builder)?.finish(),
             cookie_key: Key::from(cookies_key.as_bytes()),
@@ -125,7 +141,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 cookies_key[..32].as_bytes(),
             )),
         }),
-    })
+    };
+
+    let schema = Schema::build(
+        MergedQueryRoot::default(),
+        MergedMutationRoot::default(),
+        Subscription,
+    )
+    .data(state.clone())
     .finish();
 
     let app = Router::new()
@@ -144,7 +167,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .allow_headers([CONTENT_TYPE]),
         )
         .layer(CookieManagerLayer::new())
-        .with_state(schema);
+        .with_state(AppState { schema, state });
 
     let port = &res.argument_values.get("port").unwrap()[0];
     let host = &res.argument_values.get("host").unwrap()[0];

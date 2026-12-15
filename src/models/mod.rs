@@ -126,7 +126,7 @@ pub enum RtEventData {
     CommentEdit(CommentEditEvent),
 }
 
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Enum)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Hash, Enum)]
 pub enum RtEventType {
     PostCreate,
     PostEdit,

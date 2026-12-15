@@ -9,6 +9,7 @@ use surrealdb::{engine::remote::ws::Client, Surreal};
 
 use crate::{gql::ApiInfo, models::user::User};
 
+#[derive(Clone)]
 pub struct State {
     pub inner: Arc<InnerState>,
 }
@@ -17,7 +18,7 @@ pub struct InnerState {
     pub site_name: &'static str,
     pub info: ApiInfo,
     pub redis: rustis::client::Client,
-    pub pubsub: rustis::client::Client,
+    pub rte_tx: tokio::sync::broadcast::Sender<crate::models::RtEvent>,
     pub db: Surreal<Client>,
     pub op: Operator,
     pub cookie_key: tower_cookies::cookie::Key,

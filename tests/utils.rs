@@ -49,6 +49,8 @@ pub async fn setup(
 
     let opendal_service_builder = opendal::services::Fs::default().root("data/");
 
+    let (rte_tx, _) = tokio::sync::broadcast::channel(256);
+
     let schema = Schema::build(
         MergedQueryRoot::default(),
         MergedMutationRoot::default(),
@@ -65,7 +67,7 @@ pub async fn setup(
                 vc: "ws://localhost:4002/ws",
             },
             redis: redis.clone(),
-            pubsub: pubsub_redis.clone(),
+            rte_tx,
             db: surreal_client.clone(),
             op: Operator::new(opendal_service_builder)?.finish(),
             cookie_key: Key::from(cookies_key.as_bytes()),

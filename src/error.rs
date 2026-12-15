@@ -54,6 +54,8 @@ pub enum RtwalkError {
     PostLocked,
     #[error("Invalid file path")]
     InvalidFilePath,
+    #[error("Invalid or empty event channel selection")]
+    InvalidEventChannel,
 }
 
 impl ErrorExtensions for RtwalkError {
@@ -139,6 +141,10 @@ impl ErrorExtensions for RtwalkError {
             RtwalkError::InvalidFilePath => {
                 trace!("{}", self);
                 e.set("tp", "INVALID_FILE_PATH");
+            }
+            RtwalkError::InvalidEventChannel => {
+                trace!("{}", self);
+                e.set("tp", "INVALID_EVENT_CHANNEL");
             }
         })
     }

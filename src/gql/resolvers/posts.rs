@@ -84,7 +84,7 @@ impl PostMutationRoot {
         state
             .redis
             .publish(
-                "rte-post-create",
+                crate::rte::CHANNEL_POST_CREATE,
                 serde_json::to_vec(&RtEvent {
                     ty: RtEventType::PostCreate,
                     event_data: RtEventData::PostCreate(PostCreateEvent { data: post.clone() }),
@@ -165,7 +165,7 @@ impl PostMutationRoot {
             state
                 .redis
                 .publish(
-                    "rte-post-update",
+                    crate::rte::CHANNEL_POST_UPDATE,
                     serde_json::to_vec(&RtEvent {
                         ty: RtEventType::PostEdit,
                         event_data: RtEventData::PostEdit(PostEditEvent {

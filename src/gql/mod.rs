@@ -1,8 +1,11 @@
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicBool, AtomicU32},
+};
 
 use crate::{
     error::{Result, RtwalkError},
-    models::RtEvent,
+    models::{RtEvent, RtEventType},
     state::Auth,
 };
 use async_graphql::{
@@ -10,10 +13,11 @@ use async_graphql::{
     Subscription,
 };
 use async_stream::stream;
-use bytes::Buf;
-use futures::{Stream, StreamExt};
-use rustis::commands::{PubSubCommands, StringCommands};
+use futures::Stream;
+use rustis::commands::StringCommands;
 use serde_json;
+use tokio::sync::broadcast;
+use tracing::warn;
 
 pub mod comments;
 pub mod forums;
@@ -215,42 +219,41 @@ impl Subscription {
         comment_create: bool,
         comment_update: bool,
     ) -> async_graphql::Result<impl Stream<Item = RtEvent>> {
-        dbg!("Started");
         let state = state!(ctx);
 
-        let mut channels = vec![];
+        let mut allowed = HashSet::new();
         if post_create {
-            channels.push("rte-post-create");
+            allowed.insert(RtEventType::PostCreate);
         }
         if post_update {
-            channels.push("rte-post-update");
+            allowed.insert(RtEventType::PostEdit);
         }
         if comment_create {
-            channels.push("rte-comment-create");
+            allowed.insert(RtEventType::CommentCreate);
         }
         if comment_update {
-            channels.push("rte-comment-update");
+            allowed.insert(RtEventType::CommentEdit);
         }
 
-        dbg!(&channels);
+        if allowed.is_empty() {
+            return Err(RtwalkError::InvalidEventChannel).extend_err(|_, _| {});
+        }
 
-        let mut sub_stream = state
-            .pubsub
-            .ssubscribe(channels)
-            .await
-            .map_err(|e| RtwalkError::RedisError(e))
-            .extend_err(|_, _| {})?;
+        let mut rx = state.rte_tx.subscribe();
 
         Ok(stream! {
-            while let Some(maybe_sub_msg) = sub_stream.next().await {
-                dbg!(&maybe_sub_msg);
-                if let Ok(sub_msg) = maybe_sub_msg {
-
-                    let event: RtEvent = serde_json::from_reader(sub_msg.payload.reader()).expect("Payload must be valid");
-
-                    yield event;
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        if allowed.contains(&event.ty) {
+                            yield event;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!("WebSocket RTE subscriber lagged, skipped {} events", skipped);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
-                // TODO: Handle this error
             }
         })
     }
