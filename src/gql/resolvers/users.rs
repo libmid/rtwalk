@@ -9,7 +9,6 @@ use crate::{
     models::file::{File, FileOps},
 };
 use async_graphql::{Guard, MaybeUndefined, OneofObject, Upload};
-use cuid2::cuid;
 use rustis::{
     client::BatchPreparedCommand,
     commands::{GenericCommands, SetCommands, StringCommands},
@@ -548,62 +547,70 @@ impl UserMutationRoot {
         } else if let MaybeUndefined::Value(v) = bio {
             user.bio = Some(v.into());
         }
+        let mut old_files_to_delete: Vec<File> = vec![];
+        let mut new_files_saved: Vec<File> = vec![];
+
         if pfp.is_null() {
-            user.pfp.delete(&state.op).await.extend_err(|_, _| {})?;
-            user.pfp = None;
+            if let Some(old_pfp) = user.pfp.take() {
+                old_files_to_delete.push(old_pfp);
+            }
         } else if let MaybeUndefined::Value(v) = pfp {
             let mut upload_value = v.value(&ctx)?;
             if upload_value.size()? > config::MAX_UPLOAD_SIZE {
-                return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {})?;
+                return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {});
             }
 
-            user.pfp.delete(&state.op).await.extend_err(|_, _| {})?;
-
-            let pfp_file = File {
-                loc: format!(
-                    "{}/{}-{}",
-                    user.id.to_string(),
-                    cuid(),
-                    upload_value.filename
-                ),
-            };
-            pfp_file
-                .save(&state.op, &mut upload_value)
-                .await
-                .extend_err(|_, _| {})?;
-            user.pfp = Some(pfp_file);
+            let pfp_file = File::for_owner(&user.id, &upload_value.filename);
+            if let Err(e) = pfp_file.save(&state.op, &mut upload_value).await {
+                for f in &new_files_saved {
+                    let _ = f.delete(&state.op).await;
+                }
+                return Err(e).extend_err(|_, _| {});
+            }
+            new_files_saved.push(pfp_file.clone());
+            if let Some(old_pfp) = user.pfp.replace(pfp_file) {
+                old_files_to_delete.push(old_pfp);
+            }
         }
         if banner.is_null() {
-            user.banner.delete(&state.op).await.extend_err(|_, _| {})?;
-
-            user.banner = None;
+            if let Some(old_banner) = user.banner.take() {
+                old_files_to_delete.push(old_banner);
+            }
         } else if let MaybeUndefined::Value(v) = banner {
             let mut upload_value = v.value(&ctx)?;
             if upload_value.size()? > config::MAX_UPLOAD_SIZE {
-                return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {})?;
+                for f in &new_files_saved {
+                    let _ = f.delete(&state.op).await;
+                }
+                return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {});
             }
 
-            user.banner.delete(&state.op).await.extend_err(|_, _| {})?;
-
-            let banner_file = File {
-                loc: format!(
-                    "{}/{}-{}",
-                    user.id.to_string(),
-                    cuid(),
-                    upload_value.filename
-                ),
-            };
-            banner_file
-                .save(&state.op, &mut upload_value)
-                .await
-                .extend_err(|_, _| {})?;
-            user.banner = Some(banner_file);
+            let banner_file = File::for_owner(&user.id, &upload_value.filename);
+            if let Err(e) = banner_file.save(&state.op, &mut upload_value).await {
+                for f in &new_files_saved {
+                    let _ = f.delete(&state.op).await;
+                }
+                return Err(e).extend_err(|_, _| {});
+            }
+            new_files_saved.push(banner_file.clone());
+            if let Some(old_banner) = user.banner.replace(banner_file) {
+                old_files_to_delete.push(old_banner);
+            }
         }
 
-        let user: User = users::update_user(state, user)
-            .await
-            .extend_err(|_, _| {})?
-            .into();
+        let user: User = match users::update_user(state, user).await {
+            Ok(updated) => updated.into(),
+            Err(e) => {
+                for f in &new_files_saved {
+                    let _ = f.delete(&state.op).await;
+                }
+                return Err(e).extend_err(|_, _| {});
+            }
+        };
+
+        for old_file in &old_files_to_delete {
+            old_file.delete(&state.op).await.extend_err(|_, _| {})?;
+        }
 
         // TODO: Modify sessions instead of logging everyone out
         Role::Authenticated.check(ctx).await.extend_err(|_, _| {})?;
@@ -682,11 +689,11 @@ impl UserMutationRoot {
         let state = state!(ctx);
         let user = user!(ctx);
 
-        if let Some(user_id) = loc.split('/').next() {
-            if user_id == &user.id.to_string() || user.admin {
-                File { loc }.delete(&state.op).await.extend_err(|_, _| {})?;
-            }
+        let (owner_dir, _) = File::validate_loc(&loc).extend_err(|_, _| {})?;
+        if owner_dir != user.id.to_string() && !user.admin {
+            return Err(RtwalkError::UnauhorizedRequest).extend_err(|_, _| {});
         }
+        File { loc }.delete(&state.op).await.extend_err(|_, _| {})?;
 
         Ok(true)
     }

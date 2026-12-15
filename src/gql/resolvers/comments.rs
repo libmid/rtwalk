@@ -1,6 +1,5 @@
 use async_graphql::{Context, MaybeUndefined, Object, OneofObject, ResultExt, Upload};
 use chrono::Utc;
-use cuid2::cuid;
 use rustis::commands::PubSubCommands;
 
 use crate::{
@@ -58,32 +57,37 @@ impl CommentMutationRoot {
             }
         }
 
-        let mut uploads = vec![];
+        let mut upload_values = Vec::with_capacity(attachments.len());
         for v in attachments {
-            let mut upload_value = v.value(&ctx)?;
+            let upload_value = v.value(&ctx)?;
             if upload_value.size()? > config::MAX_UPLOAD_SIZE {
-                return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {})?;
+                return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {});
             }
+            upload_values.push(upload_value);
+        }
 
-            let f = File {
-                loc: format!(
-                    "{}/{}-{}",
-                    user.id.to_string(),
-                    cuid(),
-                    upload_value.filename
-                ),
-            };
-            f.save(&state.op, &mut upload_value)
-                .await
-                .extend_err(|_, _| {})?;
-
+        let mut uploads: Vec<File> = Vec::with_capacity(upload_values.len());
+        for mut upload_value in upload_values {
+            let f = File::for_owner(&user.id, &upload_value.filename);
+            if let Err(e) = f.save(&state.op, &mut upload_value).await {
+                for saved in &uploads {
+                    let _ = saved.delete(&state.op).await;
+                }
+                return Err(e).extend_err(|_, _| {});
+            }
             uploads.push(f);
         }
 
-        let comment: Comment = comments::create_comment(&state, content, uploads, user.id, post)
-            .await
-            .extend_err(|_, _| {})?
-            .into();
+        let comment: Comment =
+            match comments::create_comment(&state, content, uploads.clone(), user.id, post).await {
+                Ok(comment) => comment.into(),
+                Err(e) => {
+                    for saved in &uploads {
+                        let _ = saved.delete(&state.op).await;
+                    }
+                    return Err(e).extend_err(|_, _| {});
+                }
+            };
 
         state
             .redis

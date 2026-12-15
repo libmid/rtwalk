@@ -52,6 +52,8 @@ pub enum RtwalkError {
     ForumLocked,
     #[error("Post is locked")]
     PostLocked,
+    #[error("Invalid file path")]
+    InvalidFilePath,
 }
 
 impl ErrorExtensions for RtwalkError {
@@ -133,6 +135,10 @@ impl ErrorExtensions for RtwalkError {
             RtwalkError::PostLocked => {
                 trace!("{}", self);
                 e.set("tp", "POST_LOCKED");
+            }
+            RtwalkError::InvalidFilePath => {
+                trace!("{}", self);
+                e.set("tp", "INVALID_FILE_PATH");
             }
         })
     }

@@ -30,17 +30,25 @@ impl Page {
     async fn file(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<File>> {
         let state = state!(ctx);
         let user = user!(ctx);
-        let files = state
-            .op
-            .list_with(&(user.id.to_string() + "/"))
-            .await
-            .map_err(|e| RtwalkError::OpendalError(e))
-            .extend_err(|_, _| {})?
+        let entries = match state.op.list_with(&(user.id.to_string() + "/")).await {
+            Ok(entries) => entries
+                .into_iter()
+                .filter(|f| f.metadata().is_file())
+                .collect::<Vec<_>>(),
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(RtwalkError::OpendalError(e)).extend_err(|_, _| {}),
+        };
+
+        if self.page_info.needs_page_info {
+            self.page_info.set_total(entries.len() as u32);
+        }
+
+        let files = entries
             .into_iter()
             .skip(self.page_info.offset() as usize)
             .take(self.page_info.per_page as usize)
             .map(|f| File {
-                loc: f.path().to_string() + f.name(),
+                loc: f.path().to_string(),
             })
             .collect();
 

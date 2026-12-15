@@ -1,5 +1,4 @@
 use async_graphql::{Context, MaybeUndefined, Object, OneofObject, ResultExt, Upload};
-use cuid2::cuid;
 
 use crate::{
     config,
@@ -97,57 +96,76 @@ impl ForumMutationRoot {
                 forum.description = Some(description);
             }
 
-            if icon.is_null() {
-                forum.icon.delete(&state.op).await.extend_err(|_, _| {})?;
+            let mut old_files_to_delete: Vec<File> = vec![];
+            let mut new_files_saved: Vec<File> = vec![];
 
-                forum.icon = None;
+            if icon.is_null() {
+                if let Some(old_icon) = forum.icon.take() {
+                    old_files_to_delete.push(old_icon);
+                }
             } else if let MaybeUndefined::Value(v) = icon {
                 let mut upload_value = v.value(&ctx)?;
                 if upload_value.size()? > config::MAX_UPLOAD_SIZE {
-                    return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {})?;
+                    for f in &new_files_saved {
+                        let _ = f.delete(&state.op).await;
+                    }
+                    return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {});
                 }
 
-                forum.icon.delete(&state.op).await.extend_err(|_, _| {})?;
-
-                let icon_file = File {
-                    loc: format!("{:?}/{}-{}", forum.id, cuid(), upload_value.filename),
-                };
-                icon_file
-                    .save(&state.op, &mut upload_value)
-                    .await
-                    .extend_err(|_, _| {})?;
-                forum.icon = Some(icon_file);
+                let icon_file =
+                    File::for_owner(&Key(forum.id.key.clone()), &upload_value.filename);
+                if let Err(e) = icon_file.save(&state.op, &mut upload_value).await {
+                    for f in &new_files_saved {
+                        let _ = f.delete(&state.op).await;
+                    }
+                    return Err(e).extend_err(|_, _| {});
+                }
+                new_files_saved.push(icon_file.clone());
+                if let Some(old_icon) = forum.icon.replace(icon_file) {
+                    old_files_to_delete.push(old_icon);
+                }
             }
 
             if banner.is_null() {
-                forum.banner.delete(&state.op).await.extend_err(|_, _| {})?;
-
-                forum.banner = None;
+                if let Some(old_banner) = forum.banner.take() {
+                    old_files_to_delete.push(old_banner);
+                }
             } else if let MaybeUndefined::Value(v) = banner {
                 let mut upload_value = v.value(&ctx)?;
                 if upload_value.size()? > config::MAX_UPLOAD_SIZE {
-                    return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {})?;
+                    for f in &new_files_saved {
+                        let _ = f.delete(&state.op).await;
+                    }
+                    return Err(RtwalkError::MaxUploadSizeExceeded).extend_err(|_, _| {});
                 }
 
-                forum.banner.delete(&state.op).await.extend_err(|_, _| {})?;
-
-                let banner_file = File {
-                    loc: format!("{:?}/{}-{}", &forum.id, cuid(), upload_value.filename),
-                };
-                banner_file
-                    .save(&state.op, &mut upload_value)
-                    .await
-                    .extend_err(|_, _| {})?;
-                forum.banner = Some(banner_file);
+                let banner_file =
+                    File::for_owner(&Key(forum.id.key.clone()), &upload_value.filename);
+                if let Err(e) = banner_file.save(&state.op, &mut upload_value).await {
+                    for f in &new_files_saved {
+                        let _ = f.delete(&state.op).await;
+                    }
+                    return Err(e).extend_err(|_, _| {});
+                }
+                new_files_saved.push(banner_file.clone());
+                if let Some(old_banner) = forum.banner.replace(banner_file) {
+                    old_files_to_delete.push(old_banner);
+                }
             }
 
-            let res: Option<DBForum> = state
-                .db
-                .update(&forum.id)
-                .content(forum)
-                .await
-                .map_err(RtwalkError::from)
-                .extend_err(|_, _| {})?;
+            let res: Option<DBForum> = match state.db.update(&forum.id).content(forum).await {
+                Ok(res) => res,
+                Err(e) => {
+                    for f in &new_files_saved {
+                        let _ = f.delete(&state.op).await;
+                    }
+                    return Err(RtwalkError::from(e)).extend_err(|_, _| {});
+                }
+            };
+
+            for old_file in &old_files_to_delete {
+                old_file.delete(&state.op).await.extend_err(|_, _| {})?;
+            }
 
             Ok(res.expect("Forum exists").into())
         } else {
