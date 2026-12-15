@@ -1,7 +1,5 @@
 use std::{env, error::Error, sync::Arc};
 
-use crate::gql::ApiInfo;
-
 use async_graphql::{http::GraphiQLSource, Schema};
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse, GraphQLSubscription};
 use axum::{
@@ -16,24 +14,19 @@ use cliparser::{
     types::{Argument, ArgumentOccurrence, ArgumentValueType, CliSpec, CliSpecMetaInfo},
 };
 use dotenvy::dotenv;
-use gql::{MergedMutationRoot, MergedQueryRoot, Subscription};
 use opendal::Operator;
-use rtwalk::rte::rte_sse_handler;
+use rtwalk::{
+    gql::{ApiInfo, MergedMutationRoot, MergedQueryRoot, Subscription},
+    rte::rte_sse_handler,
+    state::{self, Auth},
+};
 use rustis::client::Client;
 use rusty_paseto::generic::{Local, PasetoSymmetricKey, V4};
-use state::Auth;
 use surrealdb::{engine::remote::ws::Ws, opt::auth::Root, Surreal};
 use tokio::net::TcpListener;
 use tower_cookies::{CookieManagerLayer, Cookies, Key};
 use tower_http::cors::CorsLayer;
 use tracing::info;
-
-pub(crate) mod config;
-pub(crate) mod error;
-mod gql;
-pub(crate) mod models;
-pub(crate) mod state;
-pub(crate) mod template;
 
 async fn graphiql() -> impl IntoResponse {
     Html(
